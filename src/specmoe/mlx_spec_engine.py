@@ -1,7 +1,6 @@
 """SpecMoE-MLX: Expert-Budgeted Speculative Verification & Hybrid GatedDeltaNet Rollback on Apple Silicon."""
 from __future__ import annotations
 
-from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
@@ -115,6 +114,57 @@ class SpecMoEVerifyTracker:
         self.record_unique_stats = False
 
 
+class _SpecMoEBlockWrapper(nn.Module):
+    """Zero-fork wrapper around `SparseMoeBlock` intercepting multi-token verification passes."""
+
+    def __init__(self, orig_mlp: nn.Module, tracker: SpecMoEVerifyTracker) -> None:
+        super().__init__()
+        self.orig = orig_mlp
+        self.tracker = tracker
+        self.num_experts = int(getattr(orig_mlp, "num_experts", 256))
+        self.top_k = int(getattr(orig_mlp, "top_k", 8))
+        self.norm_topk = bool(getattr(orig_mlp, "norm_topk_prob", True))
+
+    def __call__(self, x: mx.array) -> mx.array:
+        seq_len = int(x.shape[1]) if x.ndim >= 3 else int(x.shape[0])
+        if not self.tracker.active_verify or seq_len < self.tracker.config.min_verify_tokens:
+            return self.orig(x)
+
+        gates = self.orig.gate(x)
+        gates = mx.softmax(gates, axis=-1, precise=True)
+        inds = mx.argpartition(gates, kth=-self.top_k, axis=-1)[..., -self.top_k :]
+        scores = mx.take_along_axis(gates, inds, axis=-1)
+        if self.norm_topk:
+            scores = scores / mx.sum(scores, axis=-1, keepdims=True)
+
+        if self.tracker.record_unique_stats:
+            raw_u = len(set(inds.reshape(-1).tolist()))
+            self.tracker.raw_unique_samples.append(raw_u)
+
+        if self.tracker.config.mode == "budgeted":
+            inds, scores = apply_expert_budget_mlx(
+                inds,
+                scores,
+                num_experts=self.num_experts,
+                budget=self.tracker.config.expert_budget,
+                min_verify_tokens=self.tracker.config.min_verify_tokens,
+            )
+
+        if self.tracker.record_unique_stats:
+            bud_u = len(set(inds.reshape(-1).tolist()))
+            self.tracker.budgeted_unique_samples.append(bud_u)
+
+        y = self.orig.switch_mlp(x, inds)
+        y = (y * scores[..., None]).sum(axis=-2)
+
+        if hasattr(self.orig, "shared_expert") and self.orig.shared_expert is not None:
+            shared_y = self.orig.shared_expert(x)
+            if hasattr(self.orig, "shared_expert_gate") and self.orig.shared_expert_gate is not None:
+                shared_y = mx.sigmoid(self.orig.shared_expert_gate(x)) * shared_y
+            y = y + shared_y
+        return y
+
+
 def patch_qwen3_moe_for_specmoe(model: nn.Module, tracker: SpecMoEVerifyTracker) -> int:
     """Zero-fork patch on `SparseMoeBlock` layers to apply `apply_expert_budget_mlx` during verification."""
     lm = getattr(model, "language_model", model)
@@ -124,59 +174,11 @@ def patch_qwen3_moe_for_specmoe(model: nn.Module, tracker: SpecMoEVerifyTracker)
 
     for layer in layers:
         mlp = getattr(layer, "mlp", None)
-        if mlp is None or not hasattr(mlp, "switch_mlp") or not hasattr(mlp, "gate"):
+        if mlp is None or isinstance(mlp, _SpecMoEBlockWrapper):
             continue
-        orig_call = mlp.__call__
-
-        def _make_patched(mod: Any, orig_fn: Callable[..., mx.array]) -> Callable[..., mx.array]:
-            num_e = int(getattr(mod, "num_experts", 256))
-            top_k = int(getattr(mod, "top_k", 8))
-            norm_topk = bool(getattr(mod, "norm_topk_prob", True))
-
-            def _specmoe_call(x: mx.array) -> mx.array:
-                # Fast path: single-token decode or non-verify prefill -> exact original path
-                seq_len = int(x.shape[1]) if x.ndim >= 3 else int(x.shape[0])
-                if not tracker.active_verify or seq_len < tracker.config.min_verify_tokens:
-                    return orig_fn(x)
-
-                gates = mod.gate(x)
-                gates = mx.softmax(gates, axis=-1, precise=True)
-                inds = mx.argpartition(gates, kth=-top_k, axis=-1)[..., -top_k:]
-                scores = mx.take_along_axis(gates, inds, axis=-1)
-                if norm_topk:
-                    scores = scores / mx.sum(scores, axis=-1, keepdims=True)
-
-                if tracker.record_unique_stats:
-                    # Only sampled when telemetry profiling is explicitly enabled (off on hot timing runs)
-                    raw_u = len(set(inds.reshape(-1).tolist()))
-                    tracker.raw_unique_samples.append(raw_u)
-
-                if tracker.config.mode == "budgeted":
-                    inds, scores = apply_expert_budget_mlx(
-                        inds,
-                        scores,
-                        num_experts=num_e,
-                        budget=tracker.config.expert_budget,
-                        min_verify_tokens=tracker.config.min_verify_tokens,
-                    )
-
-                if tracker.record_unique_stats:
-                    bud_u = len(set(inds.reshape(-1).tolist()))
-                    tracker.budgeted_unique_samples.append(bud_u)
-
-                y = mod.switch_mlp(x, inds)
-                y = (y * scores[..., None]).sum(axis=-2)
-
-                if hasattr(mod, "shared_expert") and mod.shared_expert is not None:
-                    shared_y = mod.shared_expert(x)
-                    if hasattr(mod, "shared_expert_gate") and mod.shared_expert_gate is not None:
-                        shared_y = mx.sigmoid(mod.shared_expert_gate(x)) * shared_y
-                    y = y + shared_y
-                return y
-
-            return _specmoe_call
-
-        mlp.__call__ = _make_patched(mlp, orig_call)
+        if not hasattr(mlp, "switch_mlp") or not hasattr(mlp, "gate"):
+            continue
+        layer.mlp = _SpecMoEBlockWrapper(mlp, tracker)
         patched += 1
     return patched
 
@@ -207,10 +209,16 @@ def speculative_generate_moe(
     cache_mgr = SpeculativeHybridCacheManager(cache)
 
     mx.reset_peak_memory()
-    # Prefill prompt
+    # Chunked prefill (64 tokens/chunk) to prevent 24GB unified-memory activation spikes
     if tracker is not None:
         tracker.active_verify = False
-    logits = model(mx.array([prompt_ids]), cache=cache)
+    prefill_chunk = 64
+    logits = None
+    for pos in range(0, len(prompt_ids), prefill_chunk):
+        chunk = prompt_ids[pos : pos + prefill_chunk]
+        logits = model(mx.array([chunk]), cache=cache)
+        mx.eval(logits, *[c.state for c in cache if hasattr(c, "state")])
+    assert logits is not None
     next_tok = int(mx.argmax(logits[0, -1, :]).item())
     generated: list[int] = [next_tok]
     history: list[int] = list(prompt_ids) + [next_tok]
