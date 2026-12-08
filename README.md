@@ -25,6 +25,24 @@ Workload: identical Python refactoring prompt (`200` greedy tokens, 40-layer `25
 
 ---
 
+## Live CUDA Roofline Finding — `NVIDIA A100-SXM4-80GB` (`vLLM 0.35.0`, `Qwen/Qwen3.6-35B-A3B-FP8`)
+
+Source: [`results/exp1_cuda/a100_qwen36_fp8_mtp.json`](results/exp1_cuda/a100_qwen36_fp8_mtp.json)  
+All 35 GiB FP8 weights fit 100% inside 80 GB HBM2e (`2,039 GB/s`):
+
+| Mode (`A100-80GB`, `vLLM 0.35.0 FULL CG`) | `c=1` (`256` tok) | `c=4` (`1,024` tok) | Delta vs Stock MTP |
+| :--- | ---: | ---: | :---: |
+| `Stock vLLM 0.35.0` (no spec) | `173.14 tok/s` | `502.36 tok/s` | — |
+| **`Stock vLLM 0.35.0 + Native MTP (k=5)`** | **`272.83 tok/s` (`1.58×`)** | **`703.14 tok/s` (`1.40×`)** | **`0.0%` (best on 2 TB/s HBM)** |
+| `SpecMoE` (`mode=budgeted`, `B=24`, `MTP k=5`) | `252.57 tok/s` | `639.04 tok/s` | `-7.4%` (`c=1`) / `-9.1%` (`c=4`) |
+| `SpecMoE` (`mode=budgeted`, `B=16`, `MTP k=5`) | `238.72 tok/s` | `625.45 tok/s` | `-12.5%` (`c=1`) / `-11.0%` (`c=4`) |
+
+**Key Roofline Law (when to enable `mode="budgeted"` vs `mode="lossless"`):**
+- On **`>= 1.5 TB/s` full-HBM GPUs** (`A100-80GB`, `H100`, `H200`), reading 33 FP8 experts (`~3.1 MB` each) is NOT the dominant bottleneck — expert budgeting loses more from slightly lower acceptance / routing overhead (`-7%..-13%`) than it saves in HBM time. Use **`mode="lossless"`** (`272.8 tok/s` `c=1`, `703.1 tok/s` `c=4`).
+- On **bandwidth-constrained hardware** (`Apple Silicon M5 153 GB/s`, `L4 300 GB/s`, or **PCIe-offloaded MoE** via `ExpertFlow` at `12–25 GB/s`), expert union reads dominate step latency — enabling **`mode="budgeted"` (`B=16`)** cuts expert traffic by **`-52%`** and boosts throughput by **`+20.2%` on top of lossless speculation** (`89.1 → 107.1 tok/s` on M5, **`5.19×`** faster than `srcterm/streamlx`).
+
+---
+
 ## Architecture & Phase-2 `ExpertFlow` Integration
 
 - `src/specmoe/config.py`: `SpecMoEConfig` (`mode="lossless" | "budgeted"`, `expert_budget`, `utility_threshold`) and `ExpertBudgetProvider` protocol (`get_resident_mask(layer_idx)` — allows an external LFU expert cache such as `ExpertFlow` to bias speculative verification toward HBM-resident experts).

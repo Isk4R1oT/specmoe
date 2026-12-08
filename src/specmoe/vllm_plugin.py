@@ -25,6 +25,28 @@ class SpecMoERuntimeController:
         self.config = config
         self.resident_provider = resident_provider
 
+    def filter_router_logits(self, *, layer_idx: int, router_logits: torch.Tensor) -> torch.Tensor:
+        """Zero-sync, FULL CUDA Graph-safe top-B router_logits masking (guarantees <= B unique experts)."""
+        if self.config.mode != "budgeted":
+            return router_logits
+        m, num_e = router_logits.shape
+        b = self.config.expert_budget
+        if m < self.config.min_verify_tokens or m > 64 or b <= 0 or b >= num_e:
+            return router_logits
+        probs = torch.softmax(router_logits.to(torch.float32), dim=-1)
+        scores = probs.sum(dim=0)
+        if self.resident_provider is not None:
+            rm = self.resident_provider.get_resident_mask(layer_idx)
+            if rm is not None:
+                scores = scores * (
+                    1.0 + self.config.resident_bonus * rm.to(device=scores.device, dtype=torch.float32)
+                )
+        top_b = torch.topk(scores, k=b, dim=0, sorted=False).indices
+        keep = torch.zeros((num_e,), dtype=torch.bool, device=router_logits.device)
+        keep.scatter_(0, top_b, True)
+        neg_inf = torch.full_like(router_logits, -1e4)
+        return torch.where(keep.unsqueeze(0), router_logits, neg_inf)
+
     def filter_routing(
         self,
         *,
@@ -66,46 +88,31 @@ def set_resident_provider(provider: ExpertBudgetProvider | None) -> None:
 
 
 def _install_vllm_hooks(controller: SpecMoERuntimeController) -> bool:
-    """Zero-fork hook on vLLM's `FusedMoE.select_experts` / `MoERunner` (CUDA-graph safe)."""
+    """Zero-fork hook on vLLM 0.35+ `MoERunner.forward` (CUDA-graph safe, 0 host syncs)."""
     global _HOOKS_INSTALLED
     if _HOOKS_INSTALLED:
         return True
     try:
-        from vllm.model_executor.layers.fused_moe.layer import FusedMoE
+        from vllm.model_executor.layers.fused_moe.runner.moe_runner import MoERunner
     except ImportError:
         return False
 
-    orig_select = getattr(FusedMoE, "select_experts", None)
-    if orig_select is None:
-        return False
-
+    orig_forward = MoERunner.forward
     layer_counter = {"next": 0}
 
-    def _specmoe_select_experts(*args: Any, **kwargs: Any):
-        topk_weights, topk_ids, *rest = orig_select(*args, **kwargs)
-        # Only filter multi-token verification batches (M >= min_verify_tokens and M <= 64)
-        # so large prefill chunks (M > 64) and single-token decodes (M == 1) remain untouched.
-        m = int(topk_ids.shape[0])
-        if controller.config.min_verify_tokens <= m <= 64:
-            # Infer num_experts from router_logits if passed, else fallback to 256
-            num_e = 256
-            if "router_logits" in kwargs and kwargs["router_logits"] is not None:
-                num_e = int(kwargs["router_logits"].shape[-1])
-            elif len(args) >= 2 and isinstance(args[1], torch.Tensor):
-                num_e = int(args[1].shape[-1])
-            l_idx = layer_counter["next"]
-            layer_counter["next"] = (l_idx + 1) % 64
-            topk_ids, topk_weights = controller.filter_routing(
-                layer_idx=l_idx,
-                topk_ids=topk_ids,
-                topk_weights=topk_weights,
-                num_experts=num_e,
-            )
-        if rest:
-            return (topk_weights, topk_ids, *rest)
-        return topk_weights, topk_ids
+    def _specmoe_forward(
+        self: Any,
+        hidden_states: torch.Tensor,
+        router_logits: torch.Tensor,
+        *args: Any,
+        **kwargs: Any,
+    ):
+        l_idx = layer_counter["next"]
+        layer_counter["next"] = (l_idx + 1) % 64
+        router_logits = controller.filter_router_logits(layer_idx=l_idx, router_logits=router_logits)
+        return orig_forward(self, hidden_states, router_logits, *args, **kwargs)
 
-    FusedMoE.select_experts = staticmethod(_specmoe_select_experts)  # type: ignore[assignment]
+    MoERunner.forward = _specmoe_forward  # type: ignore[method-assign]
     _HOOKS_INSTALLED = True
     return True
 
