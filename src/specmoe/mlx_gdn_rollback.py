@@ -81,9 +81,27 @@ class SpeculativeHybridCacheManager:
         """Capture O(1) reference snapshots of all non-trimmable (`ArraysCache`) layers."""
         self._gdn_snapshots.clear()
         for idx, c in enumerate(self.caches):
-            if not self._is_trimmable(c) and hasattr(c, "state"):
-                # Shallow copy of list of immutable mx.array references (0 tensor copies)
-                self._gdn_snapshots[idx] = list(c.state)
+            if not self._is_trimmable(c):
+                if hasattr(c, "cache") and isinstance(c.cache, list):
+                    # Real `mlx_lm.models.cache.ArraysCache`: copy inner `c.cache` list so `c[0]=...` won't mutate snapshot!
+                    self._gdn_snapshots[idx] = [
+                        list(c.cache),
+                        getattr(c, "left_padding", None),
+                        getattr(c, "lengths", None),
+                    ]
+                elif hasattr(c, "state"):
+                    self._gdn_snapshots[idx] = list(c.state)
+
+    @staticmethod
+    def _restore_cache(c: Any, snap: list[Any]) -> None:
+        if hasattr(c, "cache") and isinstance(c.cache, list) and len(snap) == 3 and isinstance(snap[0], list):
+            c.cache = list(snap[0])
+            if hasattr(c, "left_padding"):
+                c.left_padding = snap[1]
+            if hasattr(c, "lengths"):
+                c.lengths = snap[2]
+        else:
+            c.state = list(snap)
 
     def commit_or_rollback(
         self,
@@ -92,13 +110,7 @@ class SpeculativeHybridCacheManager:
         total_verified: int,
         gdn_replay_fn: Callable[[int, list[mx.array | None], int], list[mx.array | None]] | None = None,
     ) -> bool:
-        """Finalize caches after verifying `total_verified` tokens with `n_accepted` accepted.
-
-        Returns:
-            `True` if caches are already exact after this call (`n_accepted == total_verified` or
-            `n_accepted == 0` or `gdn_replay_fn` replayed the accepted tokens), or `False` if
-            the caller must replay `n_accepted` tokens through the model on top of the restored base state.
-        """
+        """Finalize caches after verifying `total_verified` tokens with `n_accepted` accepted."""
         if n_accepted < 0 or n_accepted > total_verified:
             raise ValueError(f"Invalid n_accepted={n_accepted} for total_verified={total_verified}")
 
@@ -115,11 +127,15 @@ class SpeculativeHybridCacheManager:
                 if self._is_trimmable(c):
                     c.trim(n_reject)
                 elif idx in self._gdn_snapshots:
-                    base_state = self._gdn_snapshots[idx]
+                    base_snap = self._gdn_snapshots[idx]
                     if n_accepted == 0:
-                        c.state = list(base_state)
+                        self._restore_cache(c, base_snap)
                     else:
-                        c.state = list(gdn_replay_fn(idx, base_state, n_accepted))
+                        replayed = list(gdn_replay_fn(idx, base_snap, n_accepted))
+                        if hasattr(c, "cache") and isinstance(c.cache, list) and len(base_snap) == 3:
+                            self._restore_cache(c, [replayed, base_snap[1], base_snap[2]])
+                        else:
+                            self._restore_cache(c, replayed)
             self._gdn_snapshots.clear()
             return True
 
@@ -128,6 +144,6 @@ class SpeculativeHybridCacheManager:
             if self._is_trimmable(c):
                 c.trim(total_verified)
             elif idx in self._gdn_snapshots:
-                c.state = list(self._gdn_snapshots[idx])
+                self._restore_cache(c, self._gdn_snapshots[idx])
         self._gdn_snapshots.clear()
         return False

@@ -1,0 +1,86 @@
+{
+  "open_baseline_1tok": {
+    "tokens_generated": 200,
+    "elapsed_s": 4.916,
+    "tok_s": 40.69,
+    "verify_steps": 0,
+    "total_accepted": 0,
+    "mean_accepted_per_step": 0.0,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.03,
+    "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for findin"
+  },
+  "open_neural_lossless_k4": {
+    "tokens_generated": 200,
+    "elapsed_s": 5.059,
+    "tok_s": 39.53,
+    "verify_steps": 60,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 3.32,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.06,
+    "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for findin"
+  },
+  "open_neural_budget16_k4": {
+    "tokens_generated": 200,
+    "elapsed_s": 5.34,
+    "tok_s": 37.45,
+    "verify_steps": 62,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 3.21,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.06,
+    "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nshortest path algori"
+  },
+  "edit_baseline_1tok": {
+    "tokens_generated": 200,
+    "elapsed_s": 5.084,
+    "tok_s": 39.34,
+    "verify_steps": 0,
+    "total_accepted": 0,
+    "mean_accepted_per_step": 0.0,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.1,
+    "snippet": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(sel"
+  },
+  "edit_zeroreplay_lossless_k10": {
+    "tokens_generated": 200,
+    "elapsed_s": 2.88,
+    "tok_s": 69.44,
+    "verify_steps": 27,
+    "total_accepted": 186,
+    "mean_accepted_per_step": 6.89,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.1,
+    "snippet": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(sel"
+  },
+  "edit_zeroreplay_budget16_k10": {
+    "tokens_generated": 200,
+    "elapsed_s": 2.355,
+    "tok_s": 84.92,
+    "verify_steps": 27,
+    "total_accepted": 186,
+    "mean_accepted_per_step": 6.89,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.1,
+    "snippet": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(sel"
+  },
+  "edit_hybrid_budget16_k10": {
+    "tokens_generated": 200,
+    "elapsed_s": 3.486,
+    "tok_s": 57.38,
+    "verify_steps": 31,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 6.42,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.21,
+    "snippet": "```python\nimport threading\nfrom collections import OrderedDict\n\n\nclass LRUCache:\n    \"\"\"O(1) LRU Cache using a hash map and doubly linked list.\"\"\"\n\n    def __in"
+  }
+}

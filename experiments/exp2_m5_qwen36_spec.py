@@ -212,10 +212,10 @@ def main() -> None:
     runs = [
         ("baseline_1tok", SpecMoEConfig(mode="lossless"), 0, False),
         ("specmoe_lossless_k6", SpecMoEConfig(mode="lossless"), 6, False),
+        ("specmoe_lossless_k10", SpecMoEConfig(mode="lossless"), 10, False),
         ("specmoe_budget16_k6", SpecMoEConfig(mode="budgeted", expert_budget=16), 6, False),
-        ("specmoe_budget12_k6", SpecMoEConfig(mode="budgeted", expert_budget=12), 6, False),
-        # Telemetry-only run to measure exact raw vs budgeted unique experts/layer
-        ("telemetry_budget16_k6", SpecMoEConfig(mode="budgeted", expert_budget=16), 6, True),
+        ("specmoe_budget16_k10", SpecMoEConfig(mode="budgeted", expert_budget=16), 10, False),
+        ("specmoe_budget20_k10", SpecMoEConfig(mode="budgeted", expert_budget=20), 10, False),
     ]
 
     for name, cfg, dk, rec_stats in runs:

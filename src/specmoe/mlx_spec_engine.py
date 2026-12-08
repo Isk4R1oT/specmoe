@@ -66,6 +66,59 @@ def apply_expert_budget_mlx(
     return new_inds.reshape(orig_shape), renorm_w.astype(scores.dtype).reshape(orig_shape)
 
 
+class NeuralModelDrafter:
+    """Model-agnostic neural draft model wrapper with exact hybrid GDN+KV rollback.
+
+    Works with ANY smaller `mlx-lm` draft model sharing the target tokenizer
+    (e.g. `Qwen3.5-0.8B-4bit` for `Qwen3.5/3.6`, `Llama-3.2-1B` for `Llama`, etc.).
+    """
+
+    def __init__(self, draft_model: nn.Module) -> None:
+        self.model = draft_model
+        self.tracker = SpecMoEVerifyTracker(SpecMoEConfig(mode="lossless"))
+        patch_any_moe_for_specmoe(self.model, self.tracker)
+        self.cache: list[Any] = []
+        self.cache_mgr: SpeculativeHybridCacheManager | None = None
+
+    def prefill(self, prompt_ids: list[int], chunk_size: int = 128) -> None:
+        from mlx_lm.models.cache import make_prompt_cache
+
+        self.cache = make_prompt_cache(self.model)
+        self.cache_mgr = SpeculativeHybridCacheManager(self.cache)
+        self.tracker.active_verify = False
+        for pos in range(0, len(prompt_ids), chunk_size):
+            out = self.model(mx.array([prompt_ids[pos : pos + chunk_size]]), cache=self.cache)
+            mx.eval(out, *[c.state for c in self.cache if hasattr(c, "state")])
+
+    def propose(self, last_token: int, k: int) -> list[int]:
+        """Autoregressively draft `k` greedy tokens from the draft model, snapshotting cache before drafting."""
+        if k <= 0 or self.cache_mgr is None:
+            return []
+        self.cache_mgr.snapshot()
+        self.tracker.active_verify = False
+        cur = last_token
+        draft: list[int] = []
+        for _ in range(k):
+            logits = self.model(mx.array([[cur]]), cache=self.cache)
+            cur = int(mx.argmax(logits[0, -1, :]).item())
+            draft.append(cur)
+        return draft
+
+    def sync_after_verify(self, accepted_input: list[int], total_drafted: int, n_matched: int) -> None:
+        """Align draft model cache with the target's accepted prefix (`accepted_input` = `[last_tok] + draft[:n_matched]`)."""
+        if self.cache_mgr is None:
+            return
+        # Draft ran `total_drafted` single-token steps (`[last_tok, d_0, ..., d_{K-2}]`).
+        # If `n_matched == total_drafted - 1`, draft cache is already exact; otherwise roll back to snapshot and replay.
+        if n_matched + 1 == total_drafted:
+            return
+        self.cache_mgr.commit_or_rollback(n_accepted=0, total_verified=total_drafted, gdn_replay_fn=None)
+        if accepted_input:
+            self.tracker.active_verify = False
+            out = self.model(mx.array([accepted_input]), cache=self.cache)
+            mx.eval(out, *[c.state for c in self.cache if hasattr(c, "state")])
+
+
 class PromptLookupDrafter:
     """Zero-memory training-free n-gram suffix drafter (strong on coding, editing, and structured outputs)."""
 
@@ -104,7 +157,7 @@ class SpecMoEMLXStats:
 
 
 class SpecMoEVerifyTracker:
-    """Mutable per-step controller injected into patched MoE blocks (zero-fork)."""
+    """Mutable per-step controller injected into patched MoE & GatedDeltaNet blocks (zero-fork)."""
 
     def __init__(self, config: SpecMoEConfig) -> None:
         self.config = config
@@ -112,6 +165,108 @@ class SpecMoEVerifyTracker:
         self.raw_unique_samples: list[int] = []
         self.budgeted_unique_samples: list[int] = []
         self.record_unique_stats = False
+        # Per-layer saved GDN inputs during active_verify for Zero-Replay Exact Rollback
+        self.gdn_records: dict[int, tuple[Any, mx.array, mx.array, mx.array, mx.array, mx.array, mx.array, mx.array | None]] = {}
+
+
+class _SpecGDNZeroReplayWrapper(nn.Module):
+    """Zero-fork wrapper around any GatedDeltaNet layer recording tiny verify inputs for O(1) exact rollback."""
+
+    def __init__(self, orig_gdn: nn.Module, layer_idx: int, tracker: SpecMoEVerifyTracker) -> None:
+        super().__init__()
+        self.orig = orig_gdn
+        self.layer_idx = layer_idx
+        self.tracker = tracker
+
+    def __call__(
+        self,
+        inputs: mx.array,
+        mask: mx.array | None = None,
+        cache: Any | None = None,
+    ) -> mx.array:
+        if not self.tracker.active_verify or cache is None:
+            return self.orig(inputs, mask=mask, cache=cache)
+
+        from mlx_lm.models.gated_delta import gated_delta_update
+        from mlx_lm.models.qwen3_5 import normalize_qk
+
+        gdn = self.orig
+        b_sz, s_len, _ = inputs.shape
+        if getattr(gdn, "sharding_group", None) is not None:
+            from mlx.nn.layers.distributed import sum_gradients
+
+            inputs = sum_gradients(gdn.sharding_group)(inputs)
+
+        qkv = gdn.in_proj_qkv(inputs)
+        z = gdn.in_proj_z(inputs).reshape(b_sz, s_len, gdn.num_v_heads, gdn.head_v_dim)
+        b_gate = gdn.in_proj_b(inputs)
+        a_gate = gdn.in_proj_a(inputs)
+
+        conv_state = (
+            cache[0]
+            if cache[0] is not None
+            else mx.zeros((b_sz, gdn.conv_kernel_size - 1, gdn.conv_dim), dtype=inputs.dtype)
+        )
+        if mask is not None:
+            qkv = mx.where(mask[..., None], qkv, 0)
+        conv_input = mx.concatenate([conv_state, qkv], axis=1)
+        n_keep = gdn.conv_kernel_size - 1
+        cache[0] = mx.contiguous(conv_input[:, -n_keep:, :])
+        conv_out = nn.silu(gdn.conv1d(conv_input))
+
+        q, k, v = [
+            t.reshape(b_sz, s_len, h, d)
+            for t, h, d in zip(
+                mx.split(conv_out, [gdn.key_dim, 2 * gdn.key_dim], -1),
+                [gdn.num_k_heads, gdn.num_k_heads, gdn.num_v_heads],
+                [gdn.head_k_dim, gdn.head_k_dim, gdn.head_v_dim],
+                strict=False,
+            )
+        ]
+        base_state = cache[1]
+        q, k = normalize_qk(q, k, inv_scale=gdn.head_k_dim**-0.5, eps=1e-6)
+
+        # Save lightweight references for zero-replay exact rollback (0 full-model replays!)
+        self.tracker.gdn_records[self.layer_idx] = (gdn, conv_input, q, k, v, a_gate, b_gate, base_state)
+
+        out, state = gated_delta_update(
+            q, k, v, a_gate, b_gate, gdn.A_log, gdn.dt_bias, base_state, mask, use_kernel=True
+        )
+        cache[1] = state
+        if hasattr(cache, "advance"):
+            cache.advance(s_len)
+        out = gdn.norm(out, z)
+        return gdn.out_proj(out.reshape(b_sz, s_len, -1))
+
+
+def replay_recorded_gdn_layer(
+    tracker: SpecMoEVerifyTracker,
+    layer_idx: int,
+    base_state_list: list[mx.array | None],
+    n_accepted: int,
+) -> list[mx.array | None]:
+    """Bit-exact zero-MoE-replay rollback for a recorded GatedDeltaNet layer."""
+    rec = tracker.gdn_records.get(layer_idx)
+    if rec is None:
+        return list(base_state_list)
+    from mlx_lm.models.gated_delta import gated_delta_update
+
+    gdn, conv_input, q, k, v, a_gate, b_gate, base_state = rec
+    n_keep = gdn.conv_kernel_size - 1
+    new_conv = mx.contiguous(conv_input[:, n_accepted : n_accepted + n_keep, :])
+    _, new_state = gated_delta_update(
+        q[:, :n_accepted],
+        k[:, :n_accepted],
+        v[:, :n_accepted],
+        a_gate[:, :n_accepted],
+        b_gate[:, :n_accepted],
+        gdn.A_log,
+        gdn.dt_bias,
+        base_state,
+        None,
+        use_kernel=True,
+    )
+    return [new_conv, new_state]
 
 
 class _SpecMoEBlockWrapper(nn.Module):
@@ -165,22 +320,46 @@ class _SpecMoEBlockWrapper(nn.Module):
         return y
 
 
-def patch_qwen3_moe_for_specmoe(model: nn.Module, tracker: SpecMoEVerifyTracker) -> int:
-    """Zero-fork patch on `SparseMoeBlock` layers to apply `apply_expert_budget_mlx` during verification."""
+def patch_any_moe_for_specmoe(model: nn.Module, tracker: SpecMoEVerifyTracker) -> tuple[int, int]:
+    """Model-agnostic zero-fork patch for ANY MLX MoE model (Qwen3/3.5/3.6, DeepSeek, Mixtral, Nemotron).
+
+    Discovers all MoE layers (`switch_mlp` + `gate`) and any hybrid `GatedDeltaNet` layers
+    (`linear_attn` with `in_proj_qkv` + `A_log`), returning `(num_moe_patched, num_gdn_patched)`.
+    """
     lm = getattr(model, "language_model", model)
     inner = getattr(lm, "model", lm)
     layers = getattr(inner, "layers", [])
-    patched = 0
+    moe_patched = 0
+    gdn_patched = 0
 
-    for layer in layers:
+    for l_idx, layer in enumerate(layers):
         mlp = getattr(layer, "mlp", None)
-        if mlp is None or isinstance(mlp, _SpecMoEBlockWrapper):
-            continue
-        if not hasattr(mlp, "switch_mlp") or not hasattr(mlp, "gate"):
-            continue
-        layer.mlp = _SpecMoEBlockWrapper(mlp, tracker)
-        patched += 1
-    return patched
+        if (
+            mlp is not None
+            and not isinstance(mlp, _SpecMoEBlockWrapper)
+            and hasattr(mlp, "switch_mlp")
+            and hasattr(mlp, "gate")
+        ):
+            layer.mlp = _SpecMoEBlockWrapper(mlp, tracker)
+            moe_patched += 1
+
+        lin_attn = getattr(layer, "linear_attn", None)
+        if (
+            lin_attn is not None
+            and not isinstance(lin_attn, _SpecGDNZeroReplayWrapper)
+            and hasattr(lin_attn, "in_proj_qkv")
+            and hasattr(lin_attn, "A_log")
+        ):
+            layer.linear_attn = _SpecGDNZeroReplayWrapper(lin_attn, l_idx, tracker)
+            gdn_patched += 1
+
+    return moe_patched, gdn_patched
+
+
+def patch_qwen3_moe_for_specmoe(model: nn.Module, tracker: SpecMoEVerifyTracker) -> int:
+    """Backward-compatible alias for `patch_any_moe_for_specmoe` returning MoE layer count."""
+    moe_n, _ = patch_any_moe_for_specmoe(model, tracker)
+    return moe_n
 
 
 def speculative_generate_moe(
@@ -193,15 +372,21 @@ def speculative_generate_moe(
     config: SpecMoEConfig | None = None,
     tracker: SpecMoEVerifyTracker | None = None,
     drafter: PromptLookupDrafter | None = None,
+    neural_drafter: NeuralModelDrafter | None = None,
+    dflash2_drafter: Any | None = None,
     use_cascade: bool = False,
 ) -> tuple[str, SpecMoEMLXStats]:
-    """Greedy speculative decoding with exact GatedDeltaNet rollback and optional MoE-Spec budgeting."""
+    """Greedy speculative decoding with Zero-Replay GatedDeltaNet rollback, DFlash2/neural/lookup drafting, and MoE-Spec."""
     import time
 
     from mlx_lm.models.cache import make_prompt_cache
 
     cfg = config or SpecMoEConfig()
-    drf = drafter or PromptLookupDrafter()
+    drf = (
+        drafter
+        if drafter is not None
+        else (PromptLookupDrafter() if (neural_drafter is None and dflash2_drafter is None) else None)
+    )
     cascade = CascadeUtilityController(min_k=0, max_k=draft_k, initial_k=draft_k, utility_threshold=cfg.utility_threshold)
 
     prompt_ids = tokenizer.encode(prompt)
@@ -212,13 +397,28 @@ def speculative_generate_moe(
     # Chunked prefill (64 tokens/chunk) to prevent 24GB unified-memory activation spikes
     if tracker is not None:
         tracker.active_verify = False
+    if dflash2_drafter is not None and draft_k > 0:
+        dflash2_drafter.reset_cache()
+        dflash2_drafter.set_capture(True)
+
     prefill_chunk = 64
     logits = None
+    prefill_hiddens: list[mx.array] = []
     for pos in range(0, len(prompt_ids), prefill_chunk):
         chunk = prompt_ids[pos : pos + prefill_chunk]
         logits = model(mx.array([chunk]), cache=cache)
-        mx.eval(logits, *[c.state for c in cache if hasattr(c, "state")])
+        if dflash2_drafter is not None and draft_k > 0:
+            h_chunk = dflash2_drafter.pop_captured_hidden()
+            mx.eval(logits, h_chunk, *[c.state for c in cache if hasattr(c, "state")])
+            prefill_hiddens.append(h_chunk)
+        else:
+            mx.eval(logits, *[c.state for c in cache if hasattr(c, "state")])
     assert logits is not None
+    pending_dflash_hidden: mx.array | None = (
+        mx.concatenate(prefill_hiddens, axis=1) if prefill_hiddens else None
+    )
+    if neural_drafter is not None and draft_k > 0:
+        neural_drafter.prefill(prompt_ids)
     next_tok = int(mx.argmax(logits[0, -1, :]).item())
     generated: list[int] = [next_tok]
     history: list[int] = list(prompt_ids) + [next_tok]
@@ -231,13 +431,27 @@ def speculative_generate_moe(
 
     while len(generated) < max_tokens and next_tok not in eos_ids:
         rem = max_tokens - len(generated)
-        draft_toks = drf.propose(history, min(cur_k, rem - 1)) if cur_k > 0 and rem > 1 else []
+        k_req = min(cur_k, rem - 1) if cur_k > 0 and rem > 1 else 0
+        used_neural = False
+        draft_toks: list[int] = []
+        if k_req > 0 and dflash2_drafter is not None and pending_dflash_hidden is not None:
+            draft_toks = dflash2_drafter.propose(next_tok, pending_dflash_hidden, block_size=k_req + 1)
+            pending_dflash_hidden = None
+        if not draft_toks and k_req > 0 and drf is not None:
+            draft_toks = drf.propose(history, k_req)
+        if not draft_toks and k_req > 0 and neural_drafter is not None:
+            draft_toks = neural_drafter.propose(next_tok, k_req)
+            used_neural = True
 
         if not draft_toks:
             # Standard 1-token decode step
             if tracker is not None:
                 tracker.active_verify = False
             logits = model(mx.array([[next_tok]]), cache=cache)
+            if dflash2_drafter is not None and draft_k > 0:
+                pending_dflash_hidden = dflash2_drafter.pop_captured_hidden()
+            if neural_drafter is not None and draft_k > 0:
+                _ = neural_drafter.model(mx.array([[next_tok]]), cache=neural_drafter.cache)
             next_tok = int(mx.argmax(logits[0, -1, :]).item())
             generated.append(next_tok)
             history.append(next_tok)
@@ -270,17 +484,38 @@ def speculative_generate_moe(
         verify_steps += 1
         total_accepted += n_new
 
+        if dflash2_drafter is not None and draft_k > 0:
+            pending_dflash_hidden = dflash2_drafter.pop_captured_hidden(n_keep=n_match + 1)
+
         # Exact hybrid cache commit / rollback:
-        # `verify_input` had `k_len + 1` tokens; we keep `n_match + 1` of them (`next_tok` + `draft_toks[:n_match]`).
-        # `bonus_tok` will be fed as the first token of the next iteration.
+        # With Zero-Replay GDN records, partial acceptance replays ONLY the tiny recurrent state
+        # (0 full-model replays, 0 MoE FFN recomputation)!
+        gdn_fn = (
+            (lambda li, base_st, n_acc: replay_recorded_gdn_layer(tracker, li, base_st, n_acc))
+            if (tracker is not None and tracker.gdn_records)
+            else None
+        )
         committed = cache_mgr.commit_or_rollback(
             n_accepted=n_match + 1,
             total_verified=k_len + 1,
-            gdn_replay_fn=None,
+            gdn_replay_fn=gdn_fn,
         )
+        if tracker is not None:
+            tracker.gdn_records.clear()
         if not committed:
-            # Replay only the accepted prefix `[next_tok] + draft_toks[:n_match]` to restore exact GDN state
+            if dflash2_drafter is not None:
+                dflash2_drafter.set_capture(False)
             _ = model(mx.array([verify_input[: n_match + 1]]), cache=cache)
+            if dflash2_drafter is not None and draft_k > 0:
+                dflash2_drafter.set_capture(True)
+
+        if neural_drafter is not None and draft_k > 0:
+            if used_neural:
+                neural_drafter.sync_after_verify(verify_input[: n_match + 1], k_len, n_match)
+            else:
+                # Lookup drafted this step: advance neural drafter cache by the accepted tokens
+                out_d = neural_drafter.model(mx.array([verify_input[: n_match + 1]]), cache=neural_drafter.cache)
+                mx.eval(out_d, *[c.state for c in neural_drafter.cache if hasattr(c, "state")])
 
         for tok_id in accepted_seq:
             generated.append(tok_id)
@@ -297,6 +532,8 @@ def speculative_generate_moe(
             )
 
     dt = time.perf_counter() - t0
+    if dflash2_drafter is not None:
+        dflash2_drafter.set_capture(False)
     peak_gib = mx.get_peak_memory() / (1024.0**3)
     raw_mean = (
         sum(tracker.raw_unique_samples) / len(tracker.raw_unique_samples)

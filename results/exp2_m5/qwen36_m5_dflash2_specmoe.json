@@ -1,0 +1,80 @@
+{
+  "open_baseline_1tok": {
+    "tokens_generated": 200,
+    "elapsed_s": 4.721,
+    "tok_s": 42.36,
+    "verify_steps": 0,
+    "total_accepted": 0,
+    "mean_accepted_per_step": 0.0,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.09,
+    "exact_match_vs_baseline": true,
+    "output_text": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for finding the shortest path in a weighted graph with non-negative\nedge weights. The implementation uses Python's heapq module for efficient\npriority queue operations.\n\nKey Features:\n- Uses heapq for O(log V) priority queue operations\n- Returns both the shortest distances and the predecessor map for path reconstruction\n- Handles graphs represented as adjacency lists\n- Includes a complete example with a weighted graph\n\nTime Complexity: O((V + E) log V) where V is the number of vertices and E is the number of edges\nSpace Complexity: O(V) for storing distances and predecessors\n\"\"\"\n\nimport heapq\nfrom typing import Dict, List, Tuple, Optional\n\n\ndef dijkstra(\n    graph: Dict[str, List[Tuple[str, float]]],\n    start_node: str\n) -> Tuple[Dict[str, float],"
+  },
+  "open_dflash2_lossless_k7": {
+    "tokens_generated": 200,
+    "elapsed_s": 3.898,
+    "tok_s": 51.31,
+    "verify_steps": 55,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 3.62,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.09,
+    "exact_match_vs_baseline": true,
+    "output_text": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for finding the shortest path in a weighted graph with non-negative\nedge weights. The implementation uses Python's heapq module for efficient\npriority queue operations.\n\nKey Features:\n- Uses heapq for O(log V) priority queue operations\n- Returns both the shortest distances and the predecessor map for path reconstruction\n- Handles graphs represented as adjacency lists\n- Includes a complete example with a weighted graph\n\nTime Complexity: O((V + E) log V) where V is the number of vertices and E is the number of edges\nSpace Complexity: O(V) for storing distances and predecessors\n\"\"\"\n\nimport heapq\nfrom typing import Dict, List, Tuple, Optional\n\n\ndef dijkstra(\n    graph: Dict[str, List[Tuple[str, float]]],\n    start_node: str\n) -> Tuple[Dict[str, float],"
+  },
+  "open_dflash2_budget16_k7": {
+    "tokens_generated": 200,
+    "elapsed_s": 2.919,
+    "tok_s": 68.53,
+    "verify_steps": 43,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 4.63,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.09,
+    "exact_match_vs_baseline": false,
+    "output_text": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nshortest path algorithm using Python's heapq module for priority queue management.\n\nThe algorithm finds the shortest path from a source node to all other nodes\nin a weighted graph with non-negative edge weights.\n\nTime Complexity: O((V + E) log V) where V is the number of vertices and E is the number of edges.\nSpace Complexity: O(V + E) for the graph representation and distance tracking.\n\"\"\"\n\nimport heapq\nfrom typing import Dict, List, Tuple, Optional\n\n\ndef dijkstra(\n    graph: Dict[str, List[Tuple[str, float]]],\n    source: str\n) -> Tuple[Dict[str, float], Dict[str, Optional[str]]]:\n    \"\"\"\n    Compute the shortest paths from a source node to all other nodes\n    in a weighted graph using Dijkstra's"
+  },
+  "edit_baseline_1tok": {
+    "tokens_generated": 200,
+    "elapsed_s": 5.06,
+    "tok_s": 39.52,
+    "verify_steps": 0,
+    "total_accepted": 0,
+    "mean_accepted_per_step": 0.0,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.14,
+    "exact_match_vs_baseline": true,
+    "output_text": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass LRUCache:\n    \"\"\"O(1) LRU Cache using a hash map and doubly linked list.\"\"\"\n\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be positive\")\n        self.capacity = capacity\n        self.cache = {}\n        self.head = Node()\n        self.tail = Node()\n        self.head.next = self.tail\n        self.tail.prev = self.head\n        self._lock = threading.RLock()\n        self._hits = 0\n        self._misses"
+  },
+  "edit_dflash2_lossless_k11": {
+    "tokens_generated": 200,
+    "elapsed_s": 1.865,
+    "tok_s": 107.22,
+    "verify_steps": 18,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 11.06,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.14,
+    "exact_match_vs_baseline": true,
+    "output_text": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass LRUCache:\n    \"\"\"O(1) LRU Cache using a hash map and doubly linked list.\"\"\"\n\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be positive\")\n        self.capacity = capacity\n        self.cache = {}\n        self.head = Node()\n        self.tail = Node()\n        self.head.next = self.tail\n        self.tail.prev = self.head\n        self._lock = threading.RLock()\n        self._hits = 0\n        self._misses"
+  },
+  "edit_dflash2_budget16_k11": {
+    "tokens_generated": 200,
+    "elapsed_s": 1.767,
+    "tok_s": 113.18,
+    "verify_steps": 19,
+    "total_accepted": 199,
+    "mean_accepted_per_step": 10.47,
+    "mean_unique_experts_raw": 0.0,
+    "mean_unique_experts_budgeted": 0.0,
+    "peak_memory_gib": 14.14,
+    "exact_match_vs_baseline": false,
+    "output_text": "```python\nimport threading\nfrom typing import Tuple\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(self, key=None, value=None):\n        self.key = key\n        self.value = value\n        self.prev = None\n        self.next = None\n\n\nclass LRUCache:\n    \"\"\"O(1) LRU Cache using a hash map and doubly linked list.\"\"\"\n\n    def __init__(self, capacity: int):\n        if capacity <= 0:\n            raise ValueError(\"Capacity must be positive\")\n        self.capacity = capacity\n        self.cache = {}\n        self.head = Node()\n        self.tail = Node()\n        self.head.next = self.tail\n        self.tail.prev = self.head\n        self._lock = threading.RLock()\n        self._hits = 0\n"
+  }
+}

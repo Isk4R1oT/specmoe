@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "specmoe"
-version = "0.1.0"
+version = "0.2.0"
 description = "Expert-Budgeted and Lossless Overlap Speculative Decoding for Hybrid GatedDeltaNet + MoE LLMs on vLLM (CUDA) and MLX (Apple Silicon)."
 readme = "README.md"
 license = { text = "Apache-2.0" }
