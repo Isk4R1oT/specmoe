@@ -9,18 +9,19 @@ Zero-fork plugin (`VLLM_PLUGINS=specmoe` for `vLLM`, drop-in `SpecMoE` wrapper f
 
 ---
 
-## Live Hardware Results — Apple Silicon `MacBook M5 (24 GB)` (`Qwen3.6-35B-A3B`)
+## Live Hardware Ablation — Apple Silicon `MacBook M5 (24 GB)` (`Qwen3.6-35B-A3B`)
 
-Source: [`experiments/exp2_m5_qwen36_spec.py`](experiments/exp2_m5_qwen36_spec.py), [`results/exp2_m5/qwen36_m5_specmoe.json`](results/exp2_m5/qwen36_m5_specmoe.json)  
-Workload: realistic Python code refactoring (`200` greedy tokens, 40-layer `256E top-8` `GatedDeltaNet + MoE` on `Fused w13 3-bit, gs=128`):
+Sources: [`experiments/exp2_m5_qwen36_spec.py`](experiments/exp2_m5_qwen36_spec.py), [`results/exp2_m5/qwen36_m5_specmoe.json`](results/exp2_m5/qwen36_m5_specmoe.json), [`results/exp2_m5/qwen36_m5_streamlx_baseline.json`](results/exp2_m5/qwen36_m5_streamlx_baseline.json)  
+Workload: identical Python refactoring prompt (`200` greedy tokens, 40-layer `256E top-8` `GatedDeltaNet + MoE`):
 
-| Mode (`Apple M5 24 GB`, `Qwen3.6-35B-A3B`) | Decode Speed | Speedup vs 1-tok | Unique Experts / Layer | Avg Accepted | Peak RAM |
-| :--- | ---: | :---: | :---: | ---: | ---: |
-| Stock `mlx-lm 0.32.2` | CRASH (Metal OOM) | — | — | — | OOM |
-| `Baseline 1-token` (`Fused w13 3-bit, gs=128`) | `50.95 tok/s` | `1.00×` | `8.0` | — | `13.68 GiB` |
-| `SpecMoE` (`mode=lossless`, `K=6`, exact GDN rollback) | **`89.13 tok/s`** | **`1.75×`** | `33.3` (`4.16×` union) | `5.60` | `13.68 GiB` |
-| **`SpecMoE` (`mode=budgeted`, `B=16`, `K=6`)** | **`107.09 tok/s`** | **`2.10×`** | **`16.0` (`-52%` traffic)** | **`5.66`** | **`13.68 GiB`** |
-| **`SpecMoE` (`mode=budgeted`, `B=12`, `K=6`)** | **`109.07 tok/s`** | **`2.14×`** | **`12.0` (`-64%` traffic)** | `5.51` | **`13.68 GiB`** |
+| Engine / Stack (`Apple M5 24 GB`, `Qwen3.6-35B-A3B-4bit`, `20.4 GB`) | Decode Speed | vs `streamlx` | vs 1-tok | Unique Experts / Layer | Avg Accepted | Peak RAM |
+| :--- | ---: | :---: | :---: | :---: | ---: | ---: |
+| Stock `mlx-lm 0.32.2` | CRASH (Metal OOM) | — | — | — | — | OOM |
+| `srcterm/streamlx` (GitHub SOTA, SSD streaming) | `20.63 tok/s` | `1.00×` | — | `8.0` | — | `12.75 GiB` |
+| `ExpertFlow-MLX` solo (`Fused w13 3-bit, gs=128`) | `50.95 tok/s` | `2.47×` | `1.00×` | `8.0` | — | `13.68 GiB` |
+| **`ExpertFlow + SpecMoE` (`mode=lossless`, `K=6`, exact GDN rollback)** | **`89.13 tok/s`** | **`4.32×`** | **`1.75×`** | `33.3` (`4.16×` union) | `5.60` | `13.68 GiB` |
+| **`ExpertFlow + SpecMoE` (`mode=budgeted`, `B=16`, `K=6`)** | **`107.09 tok/s`** | **`5.19×`** | **`2.10×`** | **`16.0` (`-52%` traffic)** | **`5.66`** | **`13.68 GiB`** |
+| **`ExpertFlow + SpecMoE` (`mode=budgeted`, `B=12`, `K=6`)** | **`109.07 tok/s`** | **`5.29×`** | **`2.14×`** | **`12.0` (`-64%` traffic)** | `5.51` | **`13.68 GiB`** |
 
 ---
 

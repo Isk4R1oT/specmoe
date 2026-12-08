@@ -1,0 +1,8 @@
+{
+  "engine": "srcterm/streamlx",
+  "load_s": 2.32,
+  "tokens_generated": 200,
+  "elapsed_s": 9.697,
+  "tok_s": 20.63,
+  "peak_memory_gib": 12.75
+}
