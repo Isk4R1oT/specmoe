@@ -309,8 +309,11 @@ class _SpecMoEBlockWrapper(nn.Module):
             bud_u = len(set(inds.reshape(-1).tolist()))
             self.tracker.budgeted_unique_samples.append(bud_u)
 
-        y = self.orig.switch_mlp(x, inds)
-        y = (y * scores[..., None]).sum(axis=-2)
+        if hasattr(self.orig.switch_mlp, "forward_weighted"):
+            y = self.orig.switch_mlp.forward_weighted(x, inds, scores)
+        else:
+            y = self.orig.switch_mlp(x, inds)
+            y = (y * scores[..., None]).sum(axis=-2)
 
         if hasattr(self.orig, "shared_expert") and self.orig.shared_expert is not None:
             shared_y = self.orig.shared_expert(x)
