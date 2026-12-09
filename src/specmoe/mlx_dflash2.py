@@ -85,14 +85,18 @@ def _grouped_dynamic_conv(
     bsz, seq_len, h_dim = hidden.shape
     groups = h_dim // group_size
     blocks = hidden.reshape(bsz, seq_len, groups, group_size)
-    dyn = dynamic.reshape(bsz, seq_len, base.shape[0], groups, 1)
-    out = mx.zeros_like(blocks)
-    for off in range(int(base.shape[0])):
-        vals = (
-            blocks
-            if off == 0
-            else mx.concatenate([mx.zeros_like(blocks[:, :off]), blocks[:, :-off]], axis=1)
-        )
+    n_taps = int(base.shape[0])
+    dyn = dynamic.reshape(bsz, seq_len, n_taps, groups, 1)
+    k0 = base[0].reshape(1, 1, groups, group_size).astype(hidden.dtype)
+    out = (k0 + dyn[:, :, 0]) * blocks
+    if n_taps == 2:
+        if seq_len > 1:
+            k1 = base[1].reshape(1, 1, groups, group_size).astype(hidden.dtype)
+            tap1 = (k1 + dyn[:, 1:, 1]) * blocks[:, :-1]
+            out = mx.concatenate([out[:, :1], out[:, 1:] + tap1], axis=1)
+        return out.reshape(hidden.shape)
+    for off in range(1, n_taps):
+        vals = mx.concatenate([mx.zeros_like(blocks[:, :off]), blocks[:, :-off]], axis=1)
         kern = base[off].reshape(1, 1, groups, group_size).astype(hidden.dtype)
         out = out + (kern + dyn[:, :, off]) * vals
     return out.reshape(hidden.shape)
@@ -141,12 +145,13 @@ class DFlash2Attention(nn.Module):
         s_len = int(x_ctx.shape[1])
 
         q = self.q_norm(self.q_proj(x).reshape(bsz, l_len, self.n_heads, self.head_dim)).transpose(0, 2, 1, 3)
-        k_ctx = self.k_norm(self.k_proj(x_ctx).reshape(bsz, s_len, self.n_kv_heads, self.head_dim)).transpose(
+        x_kv = mx.concatenate([x_ctx, x], axis=1)
+        k_all = self.k_norm(self.k_proj(x_kv).reshape(bsz, s_len + l_len, self.n_kv_heads, self.head_dim)).transpose(
             0, 2, 1, 3
         )
-        v_ctx = self.v_proj(x_ctx).reshape(bsz, s_len, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
-        k_prop = self.k_norm(self.k_proj(x).reshape(bsz, l_len, self.n_kv_heads, self.head_dim)).transpose(0, 2, 1, 3)
-        v_prop = self.v_proj(x).reshape(bsz, l_len, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+        v_all = self.v_proj(x_kv).reshape(bsz, s_len + l_len, self.n_kv_heads, self.head_dim).transpose(0, 2, 1, 3)
+        k_ctx, k_prop = k_all[:, :, :s_len, :], k_all[:, :, s_len:, :]
+        v_ctx, v_prop = v_all[:, :, :s_len, :], v_all[:, :, s_len:, :]
 
         off = int(cache.offset)
         k_ctx = rope(k_ctx, offset=off)
@@ -225,16 +230,14 @@ class CandidateSelector(nn.Module):
         cands = vocab_map[local_cands] if vocab_map is not None else local_cands
 
         h_proj = self.hidden_projection(hidden)  # [B, L, R]
+        # Precompute successor codebook * h_proj across ALL L positions in one vectorized launch!
+        h_succ = h_proj[:, :, None, :] * self.successor_codebook(cands)  # [B, L, k_eff, R]
         pred = anchor_id.reshape(-1)
         path: list[mx.array] = []
         margins: list[mx.array] = []
         for pos in range(int(h_proj.shape[1])):
-            edges = mx.sum(
-                self.predecessor_codebook(pred)[:, None, :]
-                * h_proj[:, pos, None, :]
-                * self.successor_codebook(cands[:, pos, :]),
-                axis=-1,
-            )
+            pred_emb = self.predecessor_codebook(pred)[:, :, None]  # [B, R, 1]
+            edges = mx.matmul(h_succ[:, pos], pred_emb).squeeze(-1)  # [B, k_eff]
             scores = unary[:, pos, :] + edges  # [B, k_eff]
             if k_eff >= 2:
                 top2 = mx.partition(scores, kth=-2, axis=-1)[..., -2:]
