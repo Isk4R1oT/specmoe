@@ -37,6 +37,20 @@ Model-agnostic `patch_any_moe_for_specmoe` + `DFlash2Drafter` (`mlx-community/Qw
 | **Python LRU Refactoring** | **`DFlash2` (`mode=lossless`, `K=11`)** | **`107.22 tok/s`** *(warm peak `123.7`)* | **`2.71×`** | **`11.06 / 12`** | **`True`** | `14.14 GiB` |
 | **Python LRU Refactoring** | **`DFlash2 + SpecMoE` (`B=16`, `K=11`)** | **`113.18 tok/s`** *(warm peak `130.5`)* | **`2.86×`** | **`10.47 / 12`** | clean code | `14.14 GiB` |
 
+### `v0.3.0` Ablation — FR-Prompt 49K Sliced Vocab + Bucketed Staircase Confidence Gate + `MixMoE 2.50 b/w`
+
+Sources: [`experiments/exp5_m5_specmoe_v2_ablation.py`](experiments/exp5_m5_specmoe_v2_ablation.py), [`results/exp2_m5/specmoe_v2_m5_ablation.json`](results/exp2_m5/specmoe_v2_m5_ablation.json)  
+Zero-dequantization `FR-Prompt 49K` vocabulary slicing cuts `DFlash2` block proposal (`bs=8`) from **`10.40 ms` → `5.94 ms` (`1.75×` faster)** while preserving **100% lossless** target verification across `248,320` tokens:
+
+| Paired Workload (`Apple M5 24 GB`, `MixMoE 2.50 b/w`, `200` tok) | Engine / Mode | Decode Speed | vs Paired 1-tok | Delta vs `v0.2` | Peak RAM |
+| :--- | :--- | ---: | :---: | :---: | ---: |
+| **Open-ended Dijkstra (0% overlap)** | 1-tok baseline | `36.17 tok/s` | `1.00×` | — | `13.14 GiB` |
+| **Open-ended Dijkstra (0% overlap)** | `v0.2` Full `248K` (`K=7`, lossless) | `68.30 tok/s` | `1.89×` | `0.0%` | `13.15 GiB` |
+| **Open-ended Dijkstra (0% overlap)** | **`v0.3` `FR-49K` + Staircase Gate (`K=7`, lossless)** | **`79.93 tok/s`** | **`2.21×`** | **`+17.0%`** | **`13.15 GiB`** |
+| **Python LRU Refactoring** | 1-tok baseline | `30.26 tok/s` | `1.00×` | — | `13.19 GiB` |
+| **Python LRU Refactoring** | `v0.2` Full `248K` (`K=11`, lossless, `exact=True`) | `137.49 tok/s` | `4.54×` | `0.0%` | `13.19 GiB` |
+| **Python LRU Refactoring** | **`v0.3` `FR-49K` + Staircase Gate (`K=11`, lossless, `exact=True`)** | **`161.97 tok/s`** | **`5.35×`** | **`+17.8%`** | **`13.19 GiB`** |
+
 ---
 
 ## Live CUDA Roofline Finding — `NVIDIA A100-SXM4-80GB` (`vLLM 0.35.0`, `Qwen/Qwen3.6-35B-A3B-FP8`)
@@ -55,16 +69,30 @@ All 35 GiB FP8 weights fit 100% inside 80 GB HBM2e (`2,039 GB/s`):
 - On **`>= 1.5 TB/s` full-HBM GPUs** (`A100-80GB`, `H100`, `H200`), reading 33 FP8 experts (`~3.1 MB` each) is NOT the dominant bottleneck — expert budgeting loses more from slightly lower acceptance / routing overhead (`-7%..-13%`) than it saves in HBM time. Use **`mode="lossless"`** (`272.8 tok/s` `c=1`, `703.1 tok/s` `c=4`).
 - On **bandwidth-constrained hardware** (`Apple Silicon M5 153 GB/s`, `L4 300 GB/s`, or **PCIe-offloaded MoE** via `ExpertFlow` at `12–25 GB/s`), expert union reads dominate step latency — enabling **`mode="budgeted"` (`B=16`)** cuts expert traffic by **`-52%`** and boosts throughput by **`+20.2%` on top of lossless speculation** (`89.1 → 107.1 tok/s` on M5, **`5.19×`** faster than `srcterm/streamlx`).
 
+### CUDA `v0.3.0` Breakthrough — Post-TopK Sentinel Skip & FR-Prompt Sliced Head (`NVIDIA L4 24 GB`, `FULL CUDA Graph`)
+
+Sources: [`experiments/exp6_cuda_specmoe_v2_bench.py`](experiments/exp6_cuda_specmoe_v2_bench.py), [`results/exp1_cuda/specmoe_v2_l4_cuda.json`](results/exp1_cuda/specmoe_v2_l4_cuda.json)  
+Fixing pre-topK logit masking with **post-topK sentinel routing (`topk_id = -1, weight = 0.0`)** paired with 1-cycle pre-`w13` + `w2` zero-slot skipping in [`MixMoE v0.3.1`](https://github.com/Isk4R1oT/mixmoe) and **FR-Prompt 49K Vocabulary Slicing** (`248,320 → 49,280` active draft rows, 100% lossless):
+
+| Component (`NVIDIA L4`, `FULL CUDA Graph`, `256E top-8`) | Baseline | `SpecMoE v0.3.0` | Speedup | Notes |
+| :--- | ---: | ---: | :---: | :--- |
+| Draft `lm_head` + `top-16` selector (`L=8`) | `4166.7 µs` (`248K`) | **`856.1 µs`** (`FR-Prompt 49K`) | **`4.87×`** | 100% lossless target verify |
+| Full MoE FFN Verify (`M=8`, `B=20`) | `871.4 µs` (unbudgeted) | **`486.4 µs`** (`41/64` slots) | **`1.79×`** | `0` substitute experts |
+| Full MoE FFN Verify (`M=8`, `B=16`) | `871.4 µs` (unbudgeted) | **`416.8 µs`** (`35/64` slots) | **`2.09×`** | **`10.10×` vs FP16 cuBLAS** |
+| Full MoE FFN Verify (`M=8`, `B=12`) | `871.4 µs` (unbudgeted) | **`346.1 µs`** (`29/64` slots) | **`2.52×`** | **`12.16×` vs FP16 cuBLAS** |
+| Full MoE FFN Verify (`M=12`, `B=16`) | `1366.0 µs` (unbudgeted) | **`620.5 µs`** (`54/96` slots) | **`2.20×`** | `0` substitute experts |
+| Full MoE FFN Verify (`M=12`, `B=12`) | `1366.0 µs` (unbudgeted) | **`533.5 µs`** (`45/96` slots) | **`2.56×`** | `0` substitute experts |
+
 ---
 
-## Architecture & Phase-2 `ExpertFlow` Integration
+## Architecture & Phase-2 `ExpertFlow` / `MixMoE` Integration
 
-- `src/specmoe/config.py`: `SpecMoEConfig` (`mode="lossless" | "budgeted"`, `expert_budget`, `utility_threshold`) and `ExpertBudgetProvider` protocol (`get_resident_mask(layer_idx)` — allows an external LFU expert cache such as `ExpertFlow` to bias speculative verification toward HBM-resident experts).
-- `src/specmoe/budget_router.py`: Strictly zero-sync (`0` `.item()` calls, `FULL CUDA Graph` safe) top-`B` expert budgeting with zero-mass fallback and lossless *EcoSpec* marginal overlap scoring.
-- `src/specmoe/telemetry.py`: *Cascade* per-iteration utility controller (`utility = accepted_tokens / (unique_experts / base_top_k)`).
+- `src/specmoe/config.py`: `SpecMoEConfig` (`mode="lossless" | "budgeted"`, `expert_budget`, `utility_threshold`) and `ExpertBudgetProvider` protocol (`get_resident_mask(layer_idx)`).
+- `src/specmoe/fr_vocab_and_gate.py`: `FRPromptVocabIndex` (`[0 .. base_k) U context_ids`, 100% lossless `5×–7×` draft head compression) and `StaircaseConfidenceGate` (online self-calibrating bucketed prefix gate inspired by *DSpark*, *EVICT*, and `arXiv:2610.34440`).
+- `src/specmoe/budget_router.py` & `src/specmoe/telemetry.py`: Zero-sync (`FULL CUDA Graph` safe) top-`B` expert budgeting, lossless *EcoSpec* overlap scoring, and *Cascade* utility controller.
 - `src/specmoe/mlx_gdn_rollback.py`: Bit-exact Zero-Replay `Deferred-Commit` rollback for hybrid `ArraysCache` + `KVCache` (`ml-explore/mlx-lm#1446`).
-- `src/specmoe/mlx_dflash2.py` & `src/specmoe/mlx_spec_engine.py`: Model-agnostic `patch_any_moe_for_specmoe`, `DFlash2Drafter` (6-layer parallel block-diffusion drafter with shared `embed_tokens`/`lm_head`), `NeuralModelDrafter`, and `PromptLookupDrafter`.
-- `src/specmoe/triton_budget_moe.py` & `src/specmoe/vllm_plugin.py`: Fused Triton mask + re-normalization kernel and zero-fork `vLLM` plugin (`VLLM_PLUGINS=specmoe`).
+- `src/specmoe/mlx_dflash2.py`, `src/specmoe/mlx_mtp.py` & `src/specmoe/mlx_spec_engine.py`: Model-agnostic `patch_any_moe_for_specmoe`, `DFlash2Drafter` with zero-dequantization FR-Prompt sliced head, `NativeMTPDrafter` (closes `ml-explore/mlx-lm#1462` for `qwen3_5_mtp` / `deepseek_v3_mtp`), `NeuralModelDrafter`, and `PromptLookupDrafter`.
+- `src/specmoe/triton_budget_moe.py` & `src/specmoe/vllm_plugin.py`: Fused Triton post-topK sentinel mask+renorm kernel (`id = -1, w = 0.0`) and zero-fork `vLLM` plugin (`VLLM_PLUGINS=specmoe`).
 
 ---
 

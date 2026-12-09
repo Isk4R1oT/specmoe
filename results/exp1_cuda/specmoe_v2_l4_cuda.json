@@ -1,0 +1,62 @@
+{
+  "gpu": "NVIDIA L4",
+  "fr_prompt_head_L8": {
+    "full_248k_us": 4166.66,
+    "fr_prompt_49k_us": 856.06,
+    "speedup": 4.87
+  },
+  "post_topk_zero_skip_ffn": {
+    "M=8": {
+      "lossless_unbudgeted_us": 871.42,
+      "raw_unique_experts": 41,
+      "budgets": {
+        "B=20": {
+          "total_with_router_us": 486.4,
+          "speedup_vs_unbudgeted": 1.79,
+          "active_slots": "41/64",
+          "zero_substitute_experts": true
+        },
+        "B=16": {
+          "total_with_router_us": 416.77,
+          "speedup_vs_unbudgeted": 2.09,
+          "active_slots": "35/64",
+          "zero_substitute_experts": true
+        },
+        "B=12": {
+          "total_with_router_us": 346.11,
+          "speedup_vs_unbudgeted": 2.52,
+          "active_slots": "29/64",
+          "zero_substitute_experts": true
+        }
+      }
+    },
+    "M=12": {
+      "lossless_unbudgeted_us": 1366.02,
+      "raw_unique_experts": 51,
+      "budgets": {
+        "B=20": {
+          "total_with_router_us": 734.72,
+          "speedup_vs_unbudgeted": 1.86,
+          "active_slots": "60/96",
+          "zero_substitute_experts": true
+        },
+        "B=16": {
+          "total_with_router_us": 620.54,
+          "speedup_vs_unbudgeted": 2.2,
+          "active_slots": "54/96",
+          "zero_substitute_experts": true
+        },
+        "B=12": {
+          "total_with_router_us": 533.5,
+          "speedup_vs_unbudgeted": 2.56,
+          "active_slots": "45/96",
+          "zero_substitute_experts": true
+        }
+      }
+    }
+  },
+  "staircase_gate": {
+    "open_ended_k_star": 3,
+    "coding_k_star": 9
+  }
+}

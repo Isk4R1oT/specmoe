@@ -88,33 +88,82 @@ def set_resident_provider(provider: ExpertBudgetProvider | None) -> None:
 
 
 def _install_vllm_hooks(controller: SpecMoERuntimeController) -> bool:
-    """Zero-fork hook on vLLM 0.35+ `MoERunner.forward` (CUDA-graph safe, 0 host syncs)."""
+    """Zero-fork POST-topk hook on vLLM MoE router (`BaseMoERouter.select_experts` / `FusedMoE.select_experts`).
+
+    Crucially filters `(topk_weights, topk_ids)` *after* top-k selection so dropped out-of-budget
+    slots receive `topk_id = -1` and `topk_weight = 0.0` (physically skipped by `moe_align_block_size`
+    and `MixMoE` Triton kernels) rather than polluting tokens with substitute experts before top-k.
+    """
     global _HOOKS_INSTALLED
     if _HOOKS_INSTALLED:
         return True
-    try:
-        from vllm.model_executor.layers.fused_moe.runner.moe_runner import MoERunner
-    except ImportError:
-        return False
 
-    orig_forward = MoERunner.forward
     layer_counter = {"next": 0}
+    hooked = False
 
-    def _specmoe_forward(
-        self: Any,
-        hidden_states: torch.Tensor,
-        router_logits: torch.Tensor,
-        *args: Any,
-        **kwargs: Any,
-    ):
-        l_idx = layer_counter["next"]
-        layer_counter["next"] = (l_idx + 1) % 64
-        router_logits = controller.filter_router_logits(layer_idx=l_idx, router_logits=router_logits)
-        return orig_forward(self, hidden_states, router_logits, *args, **kwargs)
+    # 1. Preferred vLLM 0.30+ Router class (`BaseMoERouter.select_experts` -> `(topk_weights, topk_ids)`)
+    try:
+        from vllm.model_executor.layers.fused_moe.router.base_moe_router import BaseMoERouter
 
-    MoERunner.forward = _specmoe_forward  # type: ignore[method-assign]
-    _HOOKS_INSTALLED = True
-    return True
+        orig_router_select = BaseMoERouter.select_experts
+
+        def _post_topk_router_select(
+            self: Any,
+            hidden_states: torch.Tensor,
+            router_logits: torch.Tensor,
+            *args: Any,
+            **kwargs: Any,
+        ):
+            topk_weights, topk_ids = orig_router_select(self, hidden_states, router_logits, *args, **kwargs)
+            l_idx = layer_counter["next"]
+            layer_counter["next"] = (l_idx + 1) % 64
+            num_e = int(router_logits.shape[-1])
+            new_ids, new_w = controller.filter_routing(
+                layer_idx=l_idx,
+                topk_ids=topk_ids,
+                topk_weights=topk_weights,
+                num_experts=num_e,
+            )
+            return new_w, new_ids
+
+        BaseMoERouter.select_experts = _post_topk_router_select  # type: ignore[method-assign]
+        hooked = True
+    except ImportError:
+        pass
+
+    # 2. Fallback for vLLM versions exposing `FusedMoE.select_experts` static/class method
+    if not hooked:
+        try:
+            from vllm.model_executor.layers.fused_moe.layer import FusedMoE
+
+            if hasattr(FusedMoE, "select_experts"):
+                orig_fmoe_select = FusedMoE.select_experts
+
+                def _post_topk_fmoe_select(
+                    hidden_states: torch.Tensor,
+                    router_logits: torch.Tensor,
+                    *args: Any,
+                    **kwargs: Any,
+                ):
+                    topk_weights, topk_ids = orig_fmoe_select(hidden_states, router_logits, *args, **kwargs)
+                    l_idx = layer_counter["next"]
+                    layer_counter["next"] = (l_idx + 1) % 64
+                    num_e = int(router_logits.shape[-1])
+                    new_ids, new_w = controller.filter_routing(
+                        layer_idx=l_idx,
+                        topk_ids=topk_ids,
+                        topk_weights=topk_weights,
+                        num_experts=num_e,
+                    )
+                    return new_w, new_ids
+
+                FusedMoE.select_experts = staticmethod(_post_topk_fmoe_select)  # type: ignore[assignment]
+                hooked = True
+        except ImportError:
+            pass
+
+    _HOOKS_INSTALLED = hooked
+    return hooked
 
 
 def register() -> None:

@@ -57,3 +57,21 @@ def test_vllm_plugin_controller_lossless_mode_is_passthrough() -> None:
     o_ids, o_w = ctrl.filter_routing(layer_idx=0, topk_ids=ids, topk_weights=w, num_experts=16)
     assert torch.equal(o_ids, ids)
     assert torch.equal(o_w, w)
+
+
+def test_post_topk_filter_never_introduces_substitute_experts_and_sets_sentinel() -> None:
+    cfg = SpecMoEConfig(mode="budgeted", expert_budget=2, min_verify_tokens=2)
+    ctrl = SpecMoERuntimeController(cfg)
+    # Token 0 picks [1, 2, 10], Token 1 picks [1, 2, 11] -> budget=2 keeps {1, 2} and drops {10, 11}
+    ids = torch.tensor([[1, 2, 10], [1, 2, 11]], dtype=torch.int32)
+    w = torch.tensor([[0.5, 0.4, 0.1], [0.5, 0.4, 0.1]], dtype=torch.float32)
+    o_ids, o_w = ctrl.filter_routing(layer_idx=0, topk_ids=ids, topk_weights=w, num_experts=16)
+
+    # Dropped slots get weight 0.0 (and sentinel -1 on CUDA Triton or preserved non-active on CPU),
+    # NEVER substituting an unrequested expert!
+    for m in range(2):
+        orig_set = set(ids[m].tolist())
+        kept_set = set(o_ids[m][o_w[m] > 0].tolist())
+        assert kept_set.issubset(orig_set)
+        assert kept_set == {1, 2}
+    assert torch.allclose(o_w[:, 2], torch.zeros(2))

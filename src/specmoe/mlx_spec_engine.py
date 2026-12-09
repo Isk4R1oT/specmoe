@@ -8,6 +8,7 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from specmoe.config import SpecMoEConfig
+from specmoe.fr_vocab_and_gate import StaircaseConfidenceGate
 from specmoe.mlx_gdn_rollback import SpeculativeHybridCacheManager
 from specmoe.telemetry import CascadeUtilityController
 
@@ -377,9 +378,10 @@ def speculative_generate_moe(
     drafter: PromptLookupDrafter | None = None,
     neural_drafter: NeuralModelDrafter | None = None,
     dflash2_drafter: Any | None = None,
+    confidence_gate: StaircaseConfidenceGate | None = None,
     use_cascade: bool = False,
 ) -> tuple[str, SpecMoEMLXStats]:
-    """Greedy speculative decoding with Zero-Replay GatedDeltaNet rollback, DFlash2/neural/lookup drafting, and MoE-Spec."""
+    """Greedy speculative decoding with Zero-Replay GatedDeltaNet rollback, FR-Prompt DFlash2, Confidence Gate, and MoE-Spec."""
     import time
 
     from mlx_lm.models.cache import make_prompt_cache
@@ -402,6 +404,8 @@ def speculative_generate_moe(
         tracker.active_verify = False
     if dflash2_drafter is not None and draft_k > 0:
         dflash2_drafter.reset_cache()
+        if hasattr(dflash2_drafter, "update_context_tokens"):
+            dflash2_drafter.update_context_tokens(prompt_ids)
         dflash2_drafter.set_capture(True)
 
     prefill_chunk = 64
@@ -423,6 +427,8 @@ def speculative_generate_moe(
     if neural_drafter is not None and draft_k > 0:
         neural_drafter.prefill(prompt_ids)
     next_tok = int(mx.argmax(logits[0, -1, :]).item())
+    if dflash2_drafter is not None and draft_k > 0 and hasattr(dflash2_drafter, "update_context_tokens"):
+        dflash2_drafter.update_context_tokens([next_tok])
     generated: list[int] = [next_tok]
     history: list[int] = list(prompt_ids) + [next_tok]
 
@@ -437,9 +443,19 @@ def speculative_generate_moe(
         k_req = min(cur_k, rem - 1) if cur_k > 0 and rem > 1 else 0
         used_neural = False
         draft_toks: list[int] = []
+        draft_margins: list[float] = []
         if k_req > 0 and dflash2_drafter is not None and pending_dflash_hidden is not None:
-            draft_toks = dflash2_drafter.propose(next_tok, pending_dflash_hidden, block_size=k_req + 1)
+            if hasattr(dflash2_drafter, "propose_with_margins"):
+                draft_toks, draft_margins = dflash2_drafter.propose_with_margins(
+                    next_tok, pending_dflash_hidden, block_size=k_req + 1
+                )
+            else:
+                draft_toks = dflash2_drafter.propose(next_tok, pending_dflash_hidden, block_size=k_req + 1)
             pending_dflash_hidden = None
+            if confidence_gate is not None and draft_margins:
+                k_trunc = confidence_gate.select_prefix_length(draft_margins)
+                draft_toks = draft_toks[:k_trunc]
+                draft_margins = draft_margins[:k_trunc]
         if not draft_toks and k_req > 0 and drf is not None:
             draft_toks = drf.propose(history, k_req)
         if not draft_toks and k_req > 0 and neural_drafter is not None:
@@ -487,7 +503,12 @@ def speculative_generate_moe(
         verify_steps += 1
         total_accepted += n_new
 
+        if confidence_gate is not None and draft_margins:
+            confidence_gate.observe_verification(draft_margins, n_match)
+
         if dflash2_drafter is not None and draft_k > 0:
+            if hasattr(dflash2_drafter, "update_context_tokens"):
+                dflash2_drafter.update_context_tokens(accepted_seq)
             pending_dflash_hidden = dflash2_drafter.pop_captured_hidden(n_keep=n_match + 1)
 
         # Exact hybrid cache commit / rollback:

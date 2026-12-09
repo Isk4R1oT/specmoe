@@ -16,7 +16,10 @@ from typing import Any
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 from mlx_lm.models.cache import KVCache, RotatingKVCache
+
+from specmoe.fr_vocab_and_gate import FRPromptVocabIndex
 
 
 @dataclass
@@ -198,12 +201,33 @@ class CandidateSelector(nn.Module):
         self.successor_codebook = nn.Embedding(cfg.vocab_size, cfg.selector_rank)
         self.hidden_projection = nn.Linear(cfg.hidden_size, cfg.selector_rank, bias=False)
 
-    def select_greedy(self, hidden: mx.array, logits: mx.array, anchor_id: mx.array) -> mx.array:
-        cands = mx.argpartition(logits, -self.top_k, axis=-1)[..., -self.top_k :]
-        unary = mx.take_along_axis(logits, cands, axis=-1)
+    def select_greedy(
+        self,
+        hidden: mx.array,
+        logits: mx.array,
+        anchor_id: mx.array,
+        vocab_map: mx.array | None = None,
+    ) -> mx.array:
+        path, _ = self.select_greedy_with_margins(hidden, logits, anchor_id, vocab_map=vocab_map)
+        return path
+
+    def select_greedy_with_margins(
+        self,
+        hidden: mx.array,
+        logits: mx.array,
+        anchor_id: mx.array,
+        vocab_map: mx.array | None = None,
+    ) -> tuple[mx.array, mx.array]:
+        """Select coherent block path and return `(path_ids [B, L], top1_top2_margins [B, L])`."""
+        k_eff = min(self.top_k, int(logits.shape[-1]))
+        local_cands = mx.argpartition(logits, -k_eff, axis=-1)[..., -k_eff:]
+        unary = mx.take_along_axis(logits, local_cands, axis=-1)
+        cands = vocab_map[local_cands] if vocab_map is not None else local_cands
+
         h_proj = self.hidden_projection(hidden)  # [B, L, R]
         pred = anchor_id.reshape(-1)
         path: list[mx.array] = []
+        margins: list[mx.array] = []
         for pos in range(int(h_proj.shape[1])):
             edges = mx.sum(
                 self.predecessor_codebook(pred)[:, None, :]
@@ -211,11 +235,18 @@ class CandidateSelector(nn.Module):
                 * self.successor_codebook(cands[:, pos, :]),
                 axis=-1,
             )
-            scores = unary[:, pos, :] + edges
+            scores = unary[:, pos, :] + edges  # [B, k_eff]
+            if k_eff >= 2:
+                top2 = mx.partition(scores, kth=-2, axis=-1)[..., -2:]
+                margin_pos = (top2[..., 1] - top2[..., 0]).astype(mx.float32)
+            else:
+                margin_pos = mx.full((scores.shape[0],), 10.0, dtype=mx.float32)
+            margins.append(margin_pos)
+
             best = mx.argmax(scores, axis=-1, keepdims=True)
             pred = mx.take_along_axis(cands[:, pos, :], best, axis=-1)[:, 0]
             path.append(pred)
-        return mx.stack(path, axis=1)
+        return mx.stack(path, axis=1), mx.stack(margins, axis=1)
 
 
 class DFlash2DraftModule(nn.Module):
@@ -250,13 +281,99 @@ class _HiddenCaptureWrapper(nn.Module):
         return out
 
 
+class _FRSlicedMLXHead:
+    """Zero-dequantization FR-Prompt sliced `lm_head` projector (`248K -> ~49K + prompt IDs`)."""
+
+    def __init__(self, lm_head: Any, full_vocab_size: int, base_vocab_size: int) -> None:
+        self.lm_head = lm_head
+        self.index = FRPromptVocabIndex(full_vocab_size, base_vocab_size=base_vocab_size)
+        self._is_quant = all(hasattr(lm_head, a) for a in ("weight", "scales", "bits", "group_size"))
+        self._is_dense = (not self._is_quant) and hasattr(lm_head, "weight")
+
+        b_sz = self.index.base_vocab_size
+        if self.index.is_sliced and self._is_quant:
+            self._base_w = lm_head.weight[:b_sz]
+            self._base_s = lm_head.scales[:b_sz]
+            self._base_b = lm_head.biases[:b_sz] if getattr(lm_head, "biases", None) is not None else None
+        elif self.index.is_sliced and self._is_dense:
+            self._base_w = lm_head.weight[:b_sz]
+            self._base_s = None
+            self._base_b = None
+        else:
+            self._base_w = None
+            self._base_s = None
+            self._base_b = None
+
+        self._extra_w: mx.array | None = None
+        self._extra_s: mx.array | None = None
+        self._extra_b: mx.array | None = None
+        self._vocab_map: mx.array | None = (
+            mx.arange(b_sz, dtype=mx.int32) if (self.index.is_sliced and (self._is_quant or self._is_dense)) else None
+        )
+
+    def reset_context(self) -> None:
+        self.index.reset_context()
+        self._extra_w = None
+        self._extra_s = None
+        self._extra_b = None
+        if self.index.is_sliced and (self._is_quant or self._is_dense):
+            self._vocab_map = mx.arange(self.index.base_vocab_size, dtype=mx.int32)
+
+    def update_context(self, token_ids: list[int] | np.ndarray) -> None:
+        if not (self.index.is_sliced and (self._is_quant or self._is_dense)):
+            return
+        if self.index.update_context(token_ids):
+            ext = mx.array(self.index.extra_ids, dtype=mx.int32)
+            self._extra_w = self.lm_head.weight[ext]
+            if self._is_quant:
+                self._extra_s = self.lm_head.scales[ext]
+                self._extra_b = (
+                    self.lm_head.biases[ext] if getattr(self.lm_head, "biases", None) is not None else None
+                )
+            base_ids = mx.arange(self.index.base_vocab_size, dtype=mx.int32)
+            self._vocab_map = mx.concatenate([base_ids, ext], axis=0)
+
+    def project(self, hidden: mx.array) -> tuple[mx.array, mx.array | None]:
+        """Return `(logits [B, L, V_active], vocab_map [V_active] | None)`."""
+        if not self.index.is_sliced or self._base_w is None:
+            return self.lm_head(hidden), None
+
+        if self._is_quant:
+            lg_base = mx.quantized_matmul(
+                hidden,
+                self._base_w,
+                self._base_s,
+                self._base_b,
+                transpose=True,
+                group_size=self.lm_head.group_size,
+                bits=self.lm_head.bits,
+            )
+            if self._extra_w is not None:
+                lg_ext = mx.quantized_matmul(
+                    hidden,
+                    self._extra_w,
+                    self._extra_s,
+                    self._extra_b,
+                    transpose=True,
+                    group_size=self.lm_head.group_size,
+                    bits=self.lm_head.bits,
+                )
+                return mx.concatenate([lg_base, lg_ext], axis=-1), self._vocab_map
+            return lg_base, self._vocab_map
+
+        lg_base = mx.matmul(hidden, self._base_w.T)
+        if self._extra_w is not None:
+            lg_ext = mx.matmul(hidden, self._extra_w.T)
+            return mx.concatenate([lg_base, lg_ext], axis=-1), self._vocab_map
+        return lg_base, self._vocab_map
+
+
 class DFlash2Drafter:
     """High-speed parallel block-diffusion drafter for ANY MLX MoE target model.
 
-    Usage:
-        drafter = DFlash2Drafter.from_pretrained(dflash_dir, target_model)
-        # Target forward automatically populates captured hidden states; then:
-        draft_tokens = drafter.propose(last_token, accepted_hidden)
+    Includes:
+    - FR-Prompt Sliced `lm_head` (`fr_vocab_size=49152` by default -> ~5x faster head+selector, 100% lossless)
+    - Per-position top1-top2 confidence margins for `StaircaseConfidenceGate` truncation.
     """
 
     def __init__(
@@ -264,6 +381,7 @@ class DFlash2Drafter:
         draft_module: DFlash2DraftModule,
         target_model: nn.Module,
         layer_index_offset: int = 0,
+        fr_vocab_size: int = 49152,
     ) -> None:
         self.draft = draft_module
         self.cfg = draft_module.cfg
@@ -276,6 +394,9 @@ class DFlash2Drafter:
         if self.lm_head is None:
             # Tied embeddings fallback
             self.lm_head = self.embed_tokens.as_linear
+
+        base_v = fr_vocab_size if fr_vocab_size > 0 else self.cfg.vocab_size
+        self.sliced_head = _FRSlicedMLXHead(self.lm_head, self.cfg.vocab_size, base_vocab_size=base_v)
 
         self.captured: dict[int, mx.array] = {}
         self._wrappers: list[_HiddenCaptureWrapper] = []
@@ -316,13 +437,28 @@ class DFlash2Drafter:
             ]
         else:
             self.cache = [KVCache() for _ in range(self.cfg.num_hidden_layers)]
+        self.sliced_head.reset_context()
 
-    def propose(self, last_token: int, target_hidden: mx.array, block_size: int | None = None) -> list[int]:
-        """Draft `block_size - 1` tokens in ONE parallel 6-layer forward pass."""
+    def update_context_tokens(self, token_ids: list[int]) -> None:
+        """Register prompt/generated tokens into the dynamic FR-Prompt vocabulary union."""
+        self.sliced_head.update_context(token_ids)
+
+    def set_fr_vocab_size(self, fr_vocab_size: int) -> None:
+        """Toggle FR-Prompt vocabulary slicing (`0` = full vocabulary, `>0` = sliced base + prompt union)."""
+        base_v = fr_vocab_size if fr_vocab_size > 0 else self.cfg.vocab_size
+        self.sliced_head = _FRSlicedMLXHead(self.lm_head, self.cfg.vocab_size, base_vocab_size=base_v)
+
+    def propose_with_margins(
+        self,
+        last_token: int,
+        target_hidden: mx.array,
+        block_size: int | None = None,
+    ) -> tuple[list[int], list[float]]:
+        """Draft `block_size - 1` tokens in ONE parallel 6-layer pass + return top1-top2 confidence margins."""
         bs = int(block_size or self.cfg.block_size)
         n_prop = bs - 1
         if n_prop <= 0:
-            return []
+            return [], []
 
         anchor = mx.array([last_token], dtype=mx.int32)
         masks = mx.full((1, n_prop), self.cfg.mask_token_id, dtype=mx.int32)
@@ -335,9 +471,20 @@ class DFlash2Drafter:
             x = layer(x, x_ctx, self.draft.rope, c)
 
         h_prop = self.draft.norm(x)[:, 1:, :]
-        logits = self.lm_head(h_prop)
-        selected = self.draft.candidate_selector.select_greedy(h_prop, logits, anchor)
-        return [int(t) for t in selected[0].tolist()]
+        logits, vocab_map = self.sliced_head.project(h_prop)
+        selected, margins = self.draft.candidate_selector.select_greedy_with_margins(
+            h_prop,
+            logits,
+            anchor,
+            vocab_map=vocab_map,
+        )
+        mx.eval(selected, margins)
+        return [int(t) for t in selected[0].tolist()], [float(m) for m in margins[0].tolist()]
+
+    def propose(self, last_token: int, target_hidden: mx.array, block_size: int | None = None) -> list[int]:
+        """Draft `block_size - 1` tokens in ONE parallel 6-layer forward pass."""
+        toks, _ = self.propose_with_margins(last_token, target_hidden, block_size=block_size)
+        return toks
 
     @classmethod
     def from_pretrained(
@@ -345,6 +492,7 @@ class DFlash2Drafter:
         model_dir: str | Path,
         target_model: nn.Module,
         layer_index_offset: int = 0,
+        fr_vocab_size: int = 49152,
     ) -> DFlash2Drafter:
         p = Path(model_dir)
         cfg = DFlash2Config.from_dir(p)
@@ -373,4 +521,4 @@ class DFlash2Drafter:
 
         mod.load_weights(list(clean_w.items()), strict=True)
         mx.eval(mod.parameters())
-        return cls(mod, target_model, layer_index_offset=layer_index_offset)
+        return cls(mod, target_model, layer_index_offset=layer_index_offset, fr_vocab_size=fr_vocab_size)

@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 from specmoe.config import ExpertBudgetProvider, SpecMoEConfig, SpecMoEMode
+from specmoe.fr_vocab_and_gate import FRPromptVocabIndex, StaircaseConfidenceGate
 
 __all__ = [
     "ExpertBudgetProvider",
+    "FRPromptVocabIndex",
     "SpecMoEConfig",
     "SpecMoEMode",
+    "StaircaseConfidenceGate",
 ]
-__version__ = "0.2.0"
+__version__ = "0.3.0"

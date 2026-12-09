@@ -1,0 +1,127 @@
+{
+  "dflash2_propose_bs8_ms": {
+    "full_248k_ms": 10.4,
+    "fr_49k_ms": 5.94,
+    "speedup": 1.75
+  },
+  "mixmoe_avg_bits": 2.499,
+  "runs": {
+    "open_1tok_baseline": {
+      "tokens_generated": 200,
+      "elapsed_s": 5.529,
+      "tok_s": 36.17,
+      "verify_steps": 0,
+      "total_accepted": 0,
+      "mean_accepted_per_step": 0.0,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.14,
+      "exact_match": true,
+      "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for findin"
+    },
+    "open_v02_full248k_k7_lossless": {
+      "tokens_generated": 200,
+      "elapsed_s": 2.928,
+      "tok_s": 68.3,
+      "verify_steps": 43,
+      "total_accepted": 198,
+      "mean_accepted_per_step": 4.6,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.15,
+      "exact_match": false,
+      "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for findin"
+    },
+    "open_v20_fr49k_k7_lossless": {
+      "tokens_generated": 200,
+      "elapsed_s": 2.508,
+      "tok_s": 79.74,
+      "verify_steps": 44,
+      "total_accepted": 198,
+      "mean_accepted_per_step": 4.5,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.15,
+      "exact_match": false,
+      "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nalgorithm for findin"
+    },
+    "open_v20_fr49k_gate_k7_lossless": {
+      "tokens_generated": 200,
+      "elapsed_s": 2.502,
+      "tok_s": 79.93,
+      "verify_steps": 52,
+      "total_accepted": 198,
+      "mean_accepted_per_step": 3.81,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.15,
+      "exact_match": false,
+      "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nshortest path algori"
+    },
+    "open_v20_fr49k_k7_budget16": {
+      "tokens_generated": 200,
+      "elapsed_s": 2.777,
+      "tok_s": 72.03,
+      "verify_steps": 50,
+      "total_accepted": 199,
+      "mean_accepted_per_step": 3.98,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.15,
+      "exact_match": false,
+      "snippet": "```python\n\"\"\"\nDijkstra's Shortest Path Algorithm Implementation\n\nThis module provides a clean, well-documented implementation of Dijkstra's\nshortest path algori"
+    },
+    "edit_1tok_baseline": {
+      "tokens_generated": 200,
+      "elapsed_s": 6.61,
+      "tok_s": 30.26,
+      "verify_steps": 0,
+      "total_accepted": 0,
+      "mean_accepted_per_step": 0.0,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.19,
+      "exact_match": true,
+      "snippet": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(sel"
+    },
+    "edit_v02_full248k_k11_lossless": {
+      "tokens_generated": 200,
+      "elapsed_s": 1.455,
+      "tok_s": 137.49,
+      "verify_steps": 18,
+      "total_accepted": 199,
+      "mean_accepted_per_step": 11.06,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.19,
+      "exact_match": true,
+      "snippet": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(sel"
+    },
+    "edit_v20_fr49k_gate_k11_lossless": {
+      "tokens_generated": 200,
+      "elapsed_s": 1.235,
+      "tok_s": 161.97,
+      "verify_steps": 18,
+      "total_accepted": 199,
+      "mean_accepted_per_step": 11.06,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.19,
+      "exact_match": true,
+      "snippet": "```python\nimport threading\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"value\", \"prev\", \"next\")\n\n    def __init__(sel"
+    },
+    "edit_v20_fr49k_gate_k11_budget20": {
+      "tokens_generated": 200,
+      "elapsed_s": 1.241,
+      "tok_s": 161.12,
+      "verify_steps": 23,
+      "total_accepted": 199,
+      "mean_accepted_per_step": 8.65,
+      "mean_unique_experts_raw": 0.0,
+      "mean_unique_experts_budgeted": 0.0,
+      "peak_memory_gib": 13.19,
+      "exact_match": false,
+      "snippet": "```python\nimport threading\nfrom typing import Optional\n\n\nclass Node:\n    \"\"\"Doubly linked list node for LRU cache.\"\"\"\n    __slots__ = (\"key\", \"            \"valu"
+    }
+  }
+}
