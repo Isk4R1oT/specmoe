@@ -18,10 +18,10 @@ from typing import Any
 
 import numpy as np
 import torch
-
 from mixmoe.config import MixMoEConfig
 from mixmoe.importance import allocate_mixed_precision_tiers
 from mixmoe.triton_mix_moe import MixedPrecisionExpertBankTorch, triton_mix_moe_ffn
+
 from specmoe.fr_vocab_and_gate import StaircaseConfidenceGate
 from specmoe.triton_budget_moe import budgeted_moe_routing
 

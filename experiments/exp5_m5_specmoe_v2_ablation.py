@@ -19,9 +19,10 @@ from huggingface_hub import snapshot_download
 
 sys.path.insert(0, "/Users/igor/Projects/mixmoe/src")
 
-from experiments.exp2_m5_qwen36_spec import CODING_EDIT_USER, MODEL_DIR, load_qwen36_fused  # noqa: E402
 from mixmoe.config import MixMoEConfig  # noqa: E402
 from mixmoe.mlx_mix_moe import calibrate_mlx_moe_online, load_mlx_moe_as_mixmoe  # noqa: E402
+
+from experiments.exp2_m5_qwen36_spec import CODING_EDIT_USER, MODEL_DIR, load_qwen36_fused  # noqa: E402
 from specmoe.config import SpecMoEConfig  # noqa: E402
 from specmoe.fr_vocab_and_gate import StaircaseConfidenceGate  # noqa: E402
 from specmoe.mlx_dflash2 import DFlash2Drafter  # noqa: E402
